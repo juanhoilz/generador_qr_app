@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -9,6 +10,7 @@ import 'package:generador_qr_app/features/qr_generator/services/local_server_ser
 
 class MemoryDatabase implements Database {
   final rows = <Map<String, Object?>>[];
+  int _lastId = 0;
   @override
   Future<int> insert(
     String table,
@@ -16,8 +18,9 @@ class MemoryDatabase implements Database {
     String? nullColumnHack,
     ConflictAlgorithm? conflictAlgorithm,
   }) async {
-    rows.add({'id': rows.length + 1, ...values});
-    return rows.length;
+    final id = ++_lastId;
+    rows.add({'id': id, ...values});
+    return id;
   }
 
   @override
@@ -52,6 +55,19 @@ class MemoryDatabase implements Database {
   }
 
   @override
+  Future<int> update(
+    String table,
+    Map<String, Object?> values, {
+    String? where,
+    List<Object?>? whereArgs,
+    ConflictAlgorithm? conflictAlgorithm,
+  }) async {
+    final row = rows.singleWhere((r) => r['id'] == whereArgs![0]);
+    row.addAll(values);
+    return 1;
+  }
+
+  @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
@@ -63,6 +79,7 @@ void main() {
   var sends = 0;
   var status = 200;
   var responseBody = '{}';
+  Future<http.Response> Function(Map<String, dynamic>)? respond;
   late List<Map<String, dynamic>> sentBodies;
   setUp(() {
     approved = false;
@@ -70,6 +87,7 @@ void main() {
     sends = 0;
     status = 200;
     responseBody = '{}';
+    respond = null;
     sentBodies = [];
     db = MemoryDatabase();
     service = LocalServerService(
@@ -89,6 +107,7 @@ void main() {
         );
         expect(body['deviceId'], 'tablet');
         expect(request.headers['Authorization'], 'Bearer token');
+        if (respond != null) return respond!(body);
         return http.Response(
           responseBody,
           status,
@@ -159,45 +178,46 @@ void main() {
     expect(db.rows, isEmpty);
     expect(sends, 0);
   });
-  test(
-    'identifica rechazos 404 de PHP sin guardar ni exponer valores',
-    () async {
-      approved = true;
-      connected = true;
-      status = 404;
-      final cases = {
-        'No se encontró el personal con numero de empleado: secreto':
-            'Revisa la cuenta del empleado',
-        'No se encontró el dispositivo con Id: secreto': 'Dispositivos móviles',
-      };
-      for (final entry in cases.entries) {
-        for (final error in [
-          entry.key,
-          jsonEncode({'errorMessage': entry.key}),
-        ]) {
-          responseBody = jsonEncode({'errorMessage': error});
-          final response = await register();
-          expect(response.statusCode, 502);
-          final message = jsonDecode(await response.readAsString())['mensaje'];
-          expect(message, contains(entry.value));
-          expect(message, isNot(contains('secreto')));
-        }
+  test('guarda rechazos 404 de PHP sin exponer valores', () async {
+    approved = true;
+    connected = true;
+    status = 404;
+    final cases = {
+      'No se encontró el personal con numero de empleado: secreto':
+          'Revisa la cuenta del empleado',
+      'No se encontró el dispositivo con Id: secreto': 'Dispositivos móviles',
+    };
+    for (final entry in cases.entries) {
+      for (final error in [
+        entry.key,
+        jsonEncode({'errorMessage': entry.key}),
+      ]) {
+        responseBody = jsonEncode({'errorMessage': error});
+        final response = await register();
+        expect(response.statusCode, 200);
+        final message = jsonDecode(await response.readAsString())['mensaje'];
+        expect(message, contains(entry.value));
+        expect(message, isNot(contains('secreto')));
+        expect(db.rows.single['last_error'], contains(entry.value));
+        db.rows.clear();
       }
-      expect(db.rows, isEmpty);
-    },
-  );
-  test('404 HTML o JSON desconocido conserva el rechazo sin guardar', () async {
+    }
+    expect(db.rows, isEmpty);
+  });
+  test('404 HTML o JSON desconocido guarda un diagnóstico de la API', () async {
     approved = true;
     connected = true;
     status = 404;
     for (final body in ['<html>Not found</html>', '{}', 'null']) {
       responseBody = body;
       final response = await register();
-      expect(response.statusCode, 502);
+      expect(response.statusCode, 200);
       expect(
         jsonDecode(await response.readAsString())['mensaje'],
         contains('Verifica la URL'),
       );
+      expect(db.rows.single['last_error'], contains('Verifica la URL'));
+      db.rows.clear();
     }
     expect(db.rows, isEmpty);
   });
@@ -227,8 +247,76 @@ void main() {
     status = 401;
     await service.synchronize();
     expect(db.rows, hasLength(1));
+    expect(db.rows.single['last_error'], contains('HTTP 401'));
     expect(sends, 1);
   });
+
+  Future<Response> checkIn(String employee, String date) =>
+      register(jsonEncode({'employeeNumber': employee, 'datetime': date}));
+
+  test(
+    'ordena la cola y un error pausa solo las checadas de ese empleado',
+    () async {
+      const entry = '2026/10/05 08:00:00';
+      const exit = '2026-10-05T17:00:00';
+      const other = '2026-10-05T09:00:00';
+      approved = true;
+      await checkIn('123', exit);
+      await checkIn('123', entry);
+      await checkIn('456', other);
+      connected = true;
+      respond = (body) async =>
+          http.Response('{}', body['employeeNumber'] == '123' ? 500 : 201);
+
+      final result = await service.synchronize();
+      expect(sentBodies.map((body) => body['datetime']), [entry, other]);
+      expect(result.sentIds, hasLength(1));
+      expect(result.pending, 2);
+      expect(result.pendingWithErrors, 1);
+      expect(
+        db.rows.singleWhere((row) => row['datetime'] == entry)['last_error'],
+        contains('HTTP 500'),
+      );
+
+      respond = null;
+      sentBodies.clear();
+      await service.synchronize();
+      expect(sentBodies.map((body) => body['datetime']), [entry, exit]);
+      expect(db.rows, isEmpty);
+    },
+  );
+
+  test(
+    'una checada nueva y la sincronización comparten el envío en curso',
+    () async {
+      const entry = '2026-10-05T08:00:00';
+      const middle = '2026-10-05T12:00:00';
+      const exit = '2026-10-05T17:00:00';
+      approved = true;
+      await checkIn('123', entry);
+      await checkIn('123', exit);
+      final started = Completer<void>();
+      final response = Completer<http.Response>();
+      respond = (body) async {
+        if (body['datetime'] != entry) return http.Response('{}', 200);
+        started.complete();
+        return response.future;
+      };
+      connected = true;
+      final automatic = service.synchronize();
+      await started.future;
+      final manual = service.synchronize();
+      expect(identical(automatic, manual), isTrue);
+      final incoming = checkIn('123', middle);
+      await Future<void>.delayed(Duration.zero);
+      response.complete(http.Response('{}', 200));
+
+      await automatic;
+      expect((await incoming).statusCode, 200);
+      expect(sentBodies.map((body) => body['datetime']), [entry, middle, exit]);
+      expect(db.rows, isEmpty);
+    },
+  );
   test('no envía filas antiguas sin identidad ni de otro entorno', () async {
     approved = true;
     connected = true;

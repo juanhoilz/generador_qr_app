@@ -11,7 +11,16 @@ import 'package:path/path.dart';
 
 import '../../../core/api_config.dart';
 
+typedef SynchronizationResult = ({
+  Set<int> sentIds,
+  Map<int, String> errors,
+  int pending,
+  int pendingWithErrors,
+});
+
 class LocalServerService {
+  static const port = 8080;
+
   LocalServerService({
     required this.authorize,
     required this.token,
@@ -31,18 +40,19 @@ class LocalServerService {
   HttpServer? _server;
   Database? database;
   Timer? _syncTimer;
-  bool _syncing = false;
+  Future<SynchronizationResult>? _sync;
+  int _queueRevision = 0;
   bool _stopped = false;
 
   Future<void> _initDB() async {
     if (database != null) return;
     database = await openDatabase(
       join(await getDatabasesPath(), 'asistencias_offline.db'),
-      version: 2,
+      version: 3,
       onCreate: (db, version) async {
         await db.execute('''CREATE TABLE asistencias_pendientes (
           id INTEGER PRIMARY KEY AUTOINCREMENT, employeeNumber TEXT,
-          datetime TEXT, device_uuid TEXT, scope TEXT)''');
+          datetime TEXT, device_uuid TEXT, scope TEXT, last_error TEXT)''');
       },
       onUpgrade: (db, old, version) async {
         if (old < 2) {
@@ -51,6 +61,11 @@ class LocalServerService {
           );
           await db.execute(
             'ALTER TABLE asistencias_pendientes ADD COLUMN scope TEXT',
+          );
+        }
+        if (old < 3) {
+          await db.execute(
+            'ALTER TABLE asistencias_pendientes ADD COLUMN last_error TEXT',
           );
         }
       },
@@ -62,16 +77,16 @@ class LocalServerService {
     if (_stopped) return;
     await _initDB();
     if (_stopped) return;
-    final server = await shelf_io.serve(handler, await obtenerIPLocal(), 8080);
+    final server = await shelf_io.serve(handler, await obtenerIPLocal(), port);
     if (_stopped) {
       await server.close(force: true);
       return;
     }
     _server = server;
     _syncTimer = Timer.periodic(const Duration(minutes: 1), (_) {
-      unawaited(synchronize());
+      synchronize().ignore();
     });
-    unawaited(synchronize());
+    synchronize().ignore();
   }
 
   Handler get handler {
@@ -128,20 +143,37 @@ class LocalServerService {
       }
       final employee = (data['employeeNumber'] as String).trim();
       final date = data['datetime'] as String;
-      if (!canSend()) return await _saveOffline(employee, date);
+      if (_stopped || !await authorize() || _stopped) {
+        return _reply(403, 'La tablet no está autorizada.');
+      }
+      final id = await database!.insert('asistencias_pendientes', {
+        'employeeNumber': employee,
+        'datetime': date,
+        'device_uuid': uuid,
+        'scope': scope,
+      });
+      _queueRevision++;
+      if (!canSend()) {
+        return _reply(200, 'Guardado localmente. Se enviará al volver la red.');
+      }
+
+      // La checada ya está a salvo. No esperar a que se vacíe una cola larga
+      // antes de responder al teléfono.
       try {
-        final response = await _send(employee, date);
-        if (response.statusCode == 200 || response.statusCode == 201) {
+        final result = await synchronize().timeout(
+          const Duration(milliseconds: 4250),
+        );
+        if (result.sentIds.contains(id)) {
           return _reply(200, '¡Asistencia registrada en línea!');
         }
-        return _reply(502, _rejectionMessage(response));
-      } on SocketException {
-        return await _saveOffline(employee, date);
-      } on TimeoutException {
-        return await _saveOffline(employee, date);
-      } on http.ClientException {
-        return await _saveOffline(employee, date);
+        final error = result.errors[id];
+        if (error != null) {
+          return _reply(200, 'Guardado localmente. $error');
+        }
+      } catch (_) {
+        // Un problema al sincronizar no invalida el guardado local.
       }
+      return _reply(200, 'Guardado localmente. Pendiente de sincronización.');
     } catch (_) {
       return _reply(
         503,
@@ -234,48 +266,101 @@ class LocalServerService {
       )
       .timeout(const Duration(seconds: 4));
 
-  Future<Response> _saveOffline(String employee, String date) async {
-    // Verificar de nuevo si la autorización cambió durante el intento de envío.
-    if (_stopped || !await authorize() || _stopped) {
-      return _reply(403, 'La tablet no está autorizada.');
-    }
-    await database!.insert('asistencias_pendientes', {
-      'employeeNumber': employee,
-      'datetime': date,
-      'device_uuid': uuid,
-      'scope': scope,
-    });
-    return _reply(200, 'Guardado localmente. Se enviará al volver la red.');
-  }
+  Future<SynchronizationResult> synchronize() =>
+      _sync ??= _drainQueue().whenComplete(() => _sync = null);
 
-  Future<void> synchronize() async {
-    if (_syncing || _stopped || database == null) return;
-    _syncing = true;
-    try {
-      if (!await authorize() || !canSend() || _stopped) return;
-      final rows = await database!.query(
+  Future<List<Map<String, Object?>>> _pendingRows() async =>
+      await database?.query(
         'asistencias_pendientes',
         where: 'device_uuid = ? AND scope = ?',
         whereArgs: [uuid, scope],
-        orderBy: 'id',
-      );
+      ) ??
+      [];
+
+  Future<SynchronizationResult> _drainQueue() async {
+    final sentIds = <int>{};
+    final errors = <int, String>{};
+    final blockedEmployees = <String>{};
+
+    scan:
+    while (true) {
+      final revision = _queueRevision;
+      final rows =
+          [
+            for (final row in await _pendingRows())
+              (
+                id: row['id'] as int,
+                employee: row['employeeNumber'] as String,
+                date: row['datetime'] as String,
+                timestamp: _attendanceTimestamp(row['datetime'] as String),
+              ),
+          ]..sort((a, b) {
+            final byDate = (a.timestamp ?? 0).compareTo(b.timestamp ?? 0);
+            return byDate != 0 ? byDate : a.id.compareTo(b.id);
+          });
+
       for (final row in rows) {
-        if (_stopped || !await authorize() || !canSend()) break;
-        final response = await _send(
-          row['employeeNumber'] as String,
-          row['datetime'] as String,
-        );
-        if (response.statusCode != 200 && response.statusCode != 201) break;
-        await database!.delete(
-          'asistencias_pendientes',
-          where: 'id = ?',
-          whereArgs: [row['id']],
-        );
+        if (blockedEmployees.contains(row.employee)) continue;
+        if (_stopped || !canSend() || !await authorize()) break;
+        if (_stopped || !canSend()) break;
+        // Una checada recibida durante un envío puede preceder a las restantes.
+        if (revision != _queueRevision) continue scan;
+
+        final error = await _attemptSend(row.employee, row.date);
+        if (error == null) {
+          await database!.delete(
+            'asistencias_pendientes',
+            where: 'id = ?',
+            whereArgs: [row.id],
+          );
+          sentIds.add(row.id);
+        } else {
+          await database!.update(
+            'asistencias_pendientes',
+            {'last_error': error},
+            where: 'id = ?',
+            whereArgs: [row.id],
+          );
+          errors[row.id] = error;
+          blockedEmployees.add(row.employee);
+        }
       }
-    } catch (_) {
-      // Conservar la cola y reintentar en el siguiente ciclo.
-    } finally {
-      _syncing = false;
+      final remaining = await _pendingRows();
+      if (revision != _queueRevision) continue;
+      return (
+        sentIds: sentIds,
+        errors: errors,
+        pending: remaining.length,
+        pendingWithErrors: remaining
+            .where((row) => row['last_error'] != null)
+            .length,
+      );
+    }
+  }
+
+  static int? _attendanceTimestamp(String date) {
+    // PHP registra la fecha y hora de la zona incluida en el valor original.
+    final clock = date
+        .replaceAll('/', '-')
+        .replaceFirstMapped(
+          RegExp(r'([Tt ].*?)(?: ?[zZ]| ?[+-]\d{2}(?::?\d{2})?)$'),
+          (match) => match[1]!,
+        );
+    return DateTime.tryParse('${clock}Z')?.microsecondsSinceEpoch ??
+        DateTime.tryParse(clock)?.microsecondsSinceEpoch;
+  }
+
+  Future<String?> _attemptSend(String employee, String date) async {
+    try {
+      final response = await _send(employee, date);
+      if (response.statusCode == 200 || response.statusCode == 201) return null;
+      return _rejectionMessage(response);
+    } on TimeoutException {
+      return 'El servidor no respondió a tiempo.';
+    } on SocketException {
+      return 'No se pudo conectar con el servidor.';
+    } on http.ClientException {
+      return 'No se pudo conectar con el servidor.';
     }
   }
 

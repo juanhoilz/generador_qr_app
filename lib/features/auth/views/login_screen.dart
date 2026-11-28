@@ -10,6 +10,7 @@ import 'dart:convert';
 
 import '../../qr_generator/views/qr_screen.dart';
 import '../../../core/api_config.dart';
+import '../admin_authentication.dart';
 import '../styles/login_colors.dart';
 
 class LoginScreen extends StatefulWidget {
@@ -88,8 +89,7 @@ class _LoginScreenState extends State<LoginScreen> {
           _mostrarError('La cuenta debe tener usuario y empleado válidos.');
           return;
         }
-        final rol = _extraerRol(selfInfo);
-        if (rol == null || rol.toLowerCase() != 'administrador') {
+        if (!hasAdministratorRole(selfInfo)) {
           _mostrarError(
             'Solo los usuarios administradores pueden iniciar sesión',
           );
@@ -197,40 +197,6 @@ class _LoginScreenState extends State<LoginScreen> {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(mensaje), backgroundColor: LoginColors.error),
     );
-  }
-
-  String? _extraerRol(dynamic selfInfo) {
-    final usuario =
-        selfInfo is Map<String, dynamic> &&
-            selfInfo['data'] is Map<String, dynamic>
-        ? selfInfo['data'] as Map<String, dynamic>
-        : selfInfo;
-
-    if (usuario is! Map<String, dynamic>) return null;
-
-    final rol = usuario['role'] ?? usuario['rol'];
-    if (rol is String) return rol.trim();
-    if (rol is Map<String, dynamic>) {
-      final nombre = rol['name'] ?? rol['nombre'];
-      return nombre is String ? nombre.trim() : null;
-    }
-
-    final roles = usuario['roles'];
-    if (roles is List) {
-      for (final elemento in roles) {
-        final nombre = elemento is String
-            ? elemento
-            : elemento is Map<String, dynamic>
-            ? elemento['name'] ?? elemento['nombre']
-            : null;
-        if (nombre is String &&
-            nombre.trim().toLowerCase() == 'administrador') {
-          return nombre.trim();
-        }
-      }
-    }
-
-    return null;
   }
 
   @override
