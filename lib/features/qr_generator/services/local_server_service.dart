@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:shelf/shelf.dart';
 import 'package:shelf/shelf_io.dart' as shelf_io;
 import 'package:shelf_router/shelf_router.dart';
@@ -37,6 +38,9 @@ class LocalServerService {
   final String uuid;
   final String scope;
   final http.Client _client;
+  final _pendingCount = ValueNotifier<int>(0);
+  ValueListenable<int> get pendingCount => _pendingCount;
+
   HttpServer? _server;
   Database? database;
   Timer? _syncTimer;
@@ -76,7 +80,9 @@ class LocalServerService {
     if (!await authorize()) throw StateError('Tablet sin aprobación.');
     if (_stopped) return;
     await _initDB();
+    final pending = await _pendingRows();
     if (_stopped) return;
+    _pendingCount.value = pending.length;
     final server = await shelf_io.serve(handler, await obtenerIPLocal(), port);
     if (_stopped) {
       await server.close(force: true);
@@ -153,8 +159,12 @@ class LocalServerService {
         'scope': scope,
       });
       _queueRevision++;
+      if (!_stopped) _pendingCount.value++;
       if (!canSend()) {
-        return _reply(200, 'Guardado localmente. Se enviará al volver la red.');
+        return _reply(
+          200,
+          'Guardado localmente. Se enviará cuando el servidor esté disponible.',
+        );
       }
 
       // La checada ya está a salvo. No esperar a que se vacíe una cola larga
@@ -308,11 +318,12 @@ class LocalServerService {
 
         final error = await _attemptSend(row.employee, row.date);
         if (error == null) {
-          await database!.delete(
+          final deleted = await database!.delete(
             'asistencias_pendientes',
             where: 'id = ?',
             whereArgs: [row.id],
           );
+          if (!_stopped) _pendingCount.value -= deleted;
           sentIds.add(row.id);
         } else {
           await database!.update(
@@ -365,11 +376,15 @@ class LocalServerService {
   }
 
   Future<void> detenerServidor() async {
+    if (_stopped) return;
     _stopped = true;
     _syncTimer?.cancel();
+    _pendingCount.dispose();
     await _server?.close(force: true);
     _server = null;
     _client.close();
+    // Dejar que termine la escritura de un envío confirmado antes de reabrir.
+    await _sync?.then<void>((_) {}, onError: (Object _, StackTrace _) {});
   }
 
   static Future<String> obtenerIPLocal() async {

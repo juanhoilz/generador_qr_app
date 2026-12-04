@@ -29,6 +29,8 @@ class DeviceRegistration {
   String nombre = '';
   String modelo = '';
   String estado = 'sin_registro';
+  bool _eliminado = false;
+  bool get eliminado => _eliminado;
   String? venceEn;
   bool autorizado = false;
   bool offline = false;
@@ -84,7 +86,6 @@ class DeviceRegistration {
   };
 
   Future<void> refresh(String token, {bool renew = false}) async {
-    offline = false;
     try {
       // Consultar antes de reenviar evita renovar una solicitud resuelta.
       try {
@@ -103,6 +104,7 @@ class DeviceRegistration {
         }
         await _request(token, register: true);
       }
+      offline = false;
     } on SocketException {
       offline = true;
       // Solo una aprobación confirmada previamente admite trabajo offline.
@@ -110,7 +112,11 @@ class DeviceRegistration {
       offline = true;
     } on http.ClientException {
       offline = true;
-    } catch (_) {
+    } catch (e) {
+      if (e is DeviceApiException && e.status >= 500 && e.status < 600) {
+        offline = true;
+        return;
+      }
       await _setAuthorized(false);
       rethrow;
     }
@@ -160,6 +166,8 @@ class DeviceRegistration {
       throw const FormatException('Respuesta de aprobación inválida.');
     }
     estado = body['estado'] as String;
+    _eliminado =
+        estado == 'vencido' && body['motivo'] == 'dispositivo_eliminado';
     venceEn = body['vence_en'] as String?;
     await _setAuthorized(body['autorizado'] == true && estado == 'aprobado');
   }

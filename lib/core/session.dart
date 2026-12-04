@@ -22,12 +22,15 @@ class Session {
   }
 
   // False significa que la red no permitió renovar, no que se aprobó el token.
-  static Future<bool> refreshIfNeeded(SharedPreferences prefs) async {
+  static Future<bool> refreshIfNeeded(
+    SharedPreferences prefs, {
+    DateTime? utc,
+  }) async {
     if (prefs.getString('session_api') != ApiConfig.baseUrl) {
       throw StateError('Inicia sesión en el servidor configurado.');
     }
     if ((prefs.getInt('expires_at') ?? 0) >
-        DateTime.now().millisecondsSinceEpoch ~/ 1000 + 30) {
+        (utc ?? DateTime.now()).millisecondsSinceEpoch ~/ 1000 + 30) {
       return true;
     }
     try {
@@ -44,6 +47,9 @@ class Session {
           )
           .timeout(const Duration(seconds: 8));
       if (response.statusCode != 200) {
+        if (response.statusCode >= 500 && response.statusCode < 600) {
+          return false;
+        }
         throw StateError(
           'No se pudo renovar la sesión. Inicia sesión nuevamente.',
         );

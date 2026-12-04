@@ -2,9 +2,11 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:generador_qr_app/core/api_config.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shelf/shelf.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:generador_qr_app/features/qr_generator/services/local_server_service.dart';
 
@@ -72,6 +74,7 @@ class MemoryDatabase implements Database {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   late MemoryDatabase db;
   late LocalServerService service;
   var approved = false;
@@ -81,7 +84,12 @@ void main() {
   var responseBody = '{}';
   Future<http.Response> Function(Map<String, dynamic>)? respond;
   late List<Map<String, dynamic>> sentBodies;
-  setUp(() {
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({
+      'configured_api_url':
+          'https://controldeasistenciastec.com/cdvictoria/web/api',
+    });
+    ApiConfig.restore(await SharedPreferences.getInstance());
     approved = false;
     connected = false;
     sends = 0;
@@ -223,13 +231,19 @@ void main() {
   });
   test('aprobado guarda offline y sincroniza al recuperar red', () async {
     approved = true;
+    final counts = <int>[service.pendingCount.value];
+    service.pendingCount.addListener(
+      () => counts.add(service.pendingCount.value),
+    );
     expect((await register()).statusCode, 200);
+    expect(service.pendingCount.value, 1);
     expect(db.rows.single['device_uuid'], 'tablet');
     expect(sends, 0);
     connected = true;
     await service.synchronize();
     expect(db.rows, isEmpty);
     expect(sends, 1);
+    expect(counts, [0, 1, 0]);
   });
   test('denegación posterior bloquea sincronización sin borrar cola', () async {
     approved = true;
@@ -247,6 +261,7 @@ void main() {
     status = 401;
     await service.synchronize();
     expect(db.rows, hasLength(1));
+    expect(service.pendingCount.value, 1);
     expect(db.rows.single['last_error'], contains('HTTP 401'));
     expect(sends, 1);
   });
@@ -309,12 +324,14 @@ void main() {
       expect(identical(automatic, manual), isTrue);
       final incoming = checkIn('123', middle);
       await Future<void>.delayed(Duration.zero);
+      expect(service.pendingCount.value, 3);
       response.complete(http.Response('{}', 200));
 
       await automatic;
       expect((await incoming).statusCode, 200);
       expect(sentBodies.map((body) => body['datetime']), [entry, middle, exit]);
       expect(db.rows, isEmpty);
+      expect(service.pendingCount.value, 0);
     },
   );
   test('no envía filas antiguas sin identidad ni de otro entorno', () async {

@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:generador_qr_app/core/api_config.dart';
 import 'package:generador_qr_app/features/device/device_registration.dart';
 import 'package:generador_qr_app/core/session.dart';
 
@@ -11,8 +13,13 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late SharedPreferences prefs;
   setUp(() async {
-    SharedPreferences.setMockInitialValues({'device_owner': '7|22'});
+    SharedPreferences.setMockInitialValues({
+      'device_owner': '7|22',
+      'configured_api_url':
+          'https://controldeasistenciastec.com/cdvictoria/web/api',
+    });
     prefs = await SharedPreferences.getInstance();
+    ApiConfig.restore(prefs);
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(
           DeviceRegistration.channel,
@@ -71,7 +78,10 @@ void main() {
           if (request.method == 'GET') return http.Response('{}', 404);
           posts++;
           expect(jsonDecode(request.body), service.payload);
-          return http.Response(state(service.uuid, 'pendiente', false).body, 201);
+          return http.Response(
+            state(service.uuid, 'pendiente', false).body,
+            201,
+          );
         }),
       );
       await service.refresh('test-token');
@@ -104,7 +114,74 @@ void main() {
     },
   );
 
-  for (final status in [401, 403, 500]) {
+  test(
+    'conserva el estado sin conexión mientras espera la respuesta',
+    () async {
+      final response = Completer<http.Response>();
+      final service = await device(MockClient((_) => response.future));
+      service.offline = true;
+      final checking = service.refresh('token');
+      expect(service.offline, isTrue);
+      response.complete(state(service.uuid, 'aprobado', true));
+      await checking;
+      expect(service.offline, isFalse);
+    },
+  );
+
+  test(
+    'HTTP 503 conserva solo la aprobación confirmada y permite recuperarse',
+    () async {
+      var unavailable = true;
+      late DeviceRegistration service;
+      service = await device(
+        MockClient(
+          (_) async => unavailable
+              ? http.Response('', 503)
+              : state(service.uuid, 'aprobado', true),
+        ),
+      );
+
+      await service.refresh('token');
+      expect(service.offline, isTrue);
+      expect(service.autorizado, isFalse);
+
+      unavailable = false;
+      await service.refresh('token');
+      expect(service.offline, isFalse);
+      expect(service.autorizado, isTrue);
+
+      unavailable = true;
+      await service.refresh('token');
+      expect(service.offline, isTrue);
+      expect(service.autorizado, isTrue);
+      expect(prefs.getBool(service.cacheKey), isTrue);
+
+      unavailable = false;
+      await service.refresh('token');
+      expect(service.offline, isFalse);
+    },
+  );
+
+  test('HTTP 503 al renovar la sesión conserva los tokens guardados', () async {
+    await prefs.setString('session_api', ApiConfig.baseUrl);
+    await prefs.setString('access_token', 'cached-access');
+    await prefs.setString('refresh_token', 'cached-refresh');
+    await prefs.setInt('expires_at', 1);
+    final client = MockClient((_) async => http.Response('', 503));
+    addTearDown(client.close);
+
+    final refreshed = await http.runWithClient(
+      () => Session.refreshIfNeeded(prefs),
+      () => client,
+    );
+
+    expect(refreshed, isFalse);
+    expect(prefs.getString('access_token'), 'cached-access');
+    expect(prefs.getString('refresh_token'), 'cached-refresh');
+    expect(prefs.getInt('expires_at'), 1);
+  });
+
+  for (final status in [401, 403]) {
     test('HTTP $status no se confunde con modo offline aprobado', () async {
       var fail = false;
       late DeviceRegistration service;
