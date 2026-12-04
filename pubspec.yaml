@@ -35,6 +35,7 @@ dependencies:
   # Use with the CupertinoIcons class for iOS style icons.
   cupertino_icons: ^1.0.8
   qr_flutter: ^4.1.0
+  mobile_scanner: ^7.5.0
   shared_preferences: ^2.5.5
   http: ^1.6.0
   shelf: ^1.4.2

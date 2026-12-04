@@ -4,21 +4,38 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'core/api_config.dart';
 import 'features/auth/views/login_screen.dart';
 import 'features/qr_generator/views/qr_screen.dart';
+import 'features/setup/views/server_setup_screen.dart';
 
-void main() async {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final prefs = await SharedPreferences.getInstance();
-  final hasToken =
-      prefs.getString('access_token') != null &&
-      prefs.getString('session_api') == ApiConfig.baseUrl &&
-      prefs.getString('device_owner') != null;
-
-  runApp(MiGeneradorQR(hasToken: hasToken));
+  runApp(MiGeneradorQR(preferences: prefs));
 }
 
-class MiGeneradorQR extends StatelessWidget {
-  final bool hasToken;
-  const MiGeneradorQR({super.key, required this.hasToken});
+class MiGeneradorQR extends StatefulWidget {
+  const MiGeneradorQR({super.key, required this.preferences});
+
+  final SharedPreferences preferences;
+
+  @override
+  State<MiGeneradorQR> createState() => _MiGeneradorQRState();
+}
+
+class _MiGeneradorQRState extends State<MiGeneradorQR> {
+  late bool _serverConfigured;
+  late final bool _hasToken;
+
+  @override
+  void initState() {
+    super.initState();
+    final prefs = widget.preferences;
+    _serverConfigured = ApiConfig.restore(prefs);
+    _hasToken =
+        _serverConfigured &&
+        prefs.getString('access_token') != null &&
+        prefs.getString('session_api') == ApiConfig.baseUrl &&
+        prefs.getString('device_owner') != null;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -36,7 +53,12 @@ class MiGeneradorQR extends StatelessWidget {
           fillColor: Colors.white,
         ),
       ),
-      home: hasToken ? const QrScreen() : const LoginScreen(),
+      home: _serverConfigured
+          ? (_hasToken ? const QrScreen() : const LoginScreen())
+          : ServerSetupScreen(
+              preferences: widget.preferences,
+              onConfigured: () => setState(() => _serverConfigured = true),
+            ),
     );
   }
 }
