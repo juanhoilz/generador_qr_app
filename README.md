@@ -3,14 +3,18 @@
 La tablet recibe las asistencias de los teléfonos por `POST /registrar` (puerto 8080).
 Antes de habilitar ese servidor o mostrar el QR, debe obtener aprobación del panel web.
 
-## Prueba local
+## Configuración de la sede y prueba en tablet
 
-Servidor predeterminado: `http://192.168.1.16/horaexactaapp/web/api`.
-Login, renovación, aprobación y envío de asistencias usan la misma base. Las sesiones
-anteriores de producción obligan a iniciar sesión de nuevo; no se envían sus tokens al servidor local.
+El QR de configuración contiene la URL completa de la API como texto. Por ejemplo,
+`https://controldeasistenciastec.com/cdvictoria/web/api`. La app valida HTTPS, el dominio
+`controldeasistenciastec.com` y la ruta `/<sede>/web/api` antes de guardar la URL.
+Para pruebas locales, también acepta `http://192.168.1.16/horaexactaapp/web/api`.
+Login, renovación, aprobación y envío de asistencias usan esa misma base.
 
-1. Conectar la tablet y los teléfonos a la LAN donde está XAMPP.
-2. Ejecutar `flutter run` e iniciar sesión con una cuenta administradora LOCAL vinculada a personal.
+1. Conectar la tablet y los teléfonos a la misma red local, con acceso al servidor de la sede.
+2. Abrir la app, permitir el acceso a la cámara, escanear el QR de configuración y confirmar
+   el servidor. Después, iniciar sesión con una cuenta administradora vinculada a personal.
+   Los siguientes arranques reutilizan la URL guardada.
 3. La app obtiene fabricante/modelo en Android (modelo genérico iPhone/iPad en iOS), genera
    un UUID v4 y un código criptográfico de 8 caracteres. Conserva ambos entre reinicios y logins.
 4. Envía `uuid`, `codigo`, `nombre`, `modelo`, `numero_serie: null`, `puerto: 8080` a
@@ -20,14 +24,16 @@ anteriores de producción obligan a iniciar sesión de nuevo; no se envían sus 
    no corresponde a cada empleado que escanea el QR.
 6. La tablet consulta `GET dispositivos-moviles/estado?uuid=...` cada 15 segundos y al volver
    a primer plano. Solo `autorizado: true` junto con `estado: aprobado` permite operar.
-7. Escanear el QR desde la app del empleado y probar el registro. Apagar el acceso a XAMPP,
-   manteniendo la conexión LAN entre teléfono y tablet, registrar otra asistencia y restablecer XAMPP.
+7. Escanear el QR de asistencia desde la app del empleado y probar el registro. Interrumpir el acceso
+   al servidor, manteniendo la conexión LAN entre teléfono y tablet, registrar otra asistencia y
+   restablecer el acceso al servidor.
    La sincronización se intenta cada minuto y conserva los registros ante errores.
 
 La aprobación confirmada se guarda por UUID, usuario/empleado y URL del servidor. Permite
 seguir guardando sin red, incluso cuando el token vence. Al reconectar se renueva la sesión
-usando `users/authentication/refresh-token` antes de enviar. Un error HTTP, respuesta inválida,
-estado pendiente o rechazo bloquea la operación; no se interpreta como aprobación offline.
+usando `users/authentication/refresh-token` antes de enviar. Si el servidor no responde o devuelve
+HTTP 5xx, una tablet previamente aprobada sigue guardando checadas por LAN. Una respuesta
+inválida, un rechazo HTTP 4xx o un estado sin aprobación bloquea la operación.
 
 Cerrar sesión conserva identidad y aprobación, pero apaga el receptor. Otra cuenta no hereda
 esa aprobación. Borrar los datos de la aplicación genera una nueva identidad y requiere aprobación;
@@ -72,14 +78,9 @@ atribuir al nuevo servidor local ni a otra cuenta de forma automática.
 
 ## Configuración y plataforma
 
-```powershell
-flutter run --dart-define=API_BASE_URL=http://192.168.1.16/horaexactaapp/web/api
-```
-
-No se utiliza configuración de identificadores o claves Java. `API_BASE_URL` no debe terminar en `/`. Las constantes están en
-`lib/core/api_config.dart`. Android permite HTTP exclusivamente para `192.168.1.16` en
-`android/app/src/main/res/xml/network_security_config.xml`; actualizar ese dominio si cambia la IP.
-Para un entorno publicado utilizar HTTPS y revisar la autenticación de dispositivos con el equipo.
+La configuración del servidor se conserva al cerrar sesión. Las instalaciones que todavía no
+tengan una URL guardada mostrarán el escáner al arrancar. La sesión se restaura cuando está
+asociada a la URL configurada y al responsable del dispositivo.
 
 La extracción nativa está implementada para Android e iOS. No solicita permisos de número de serie;
 se envía `null`. Los demás destinos Flutter todavía no implementan este canal. La tablet debe
