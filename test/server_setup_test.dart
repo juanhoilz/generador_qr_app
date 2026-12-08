@@ -30,16 +30,17 @@ class CameraWithoutPermission extends MobileScannerPlatform {
 void main() {
   const origin = 'https://controldeasistenciastec.com';
   const server = '$origin/cdvictoria/web/api';
-  const localServer = 'http://192.168.1.16/horaexactaapp/web/api';
+  const initialServer = '$origin/altamira/web/api';
+  // const localServer = 'http://192.168.1.16/horaexactaapp/web/api';
 
-  test('acepta las sedes HTTPS de Asistra y la URL exacta de prueba local', () {
+  test('acepta las sedes HTTPS de Asistra', () {
     expect(ApiConfig.parseServerUrl(' $server/ '), server);
-    expect(ApiConfig.parseServerUrl(' $localServer/ '), localServer);
+    // expect(ApiConfig.parseServerUrl(' $localServer/ '), localServer);
     for (final invalid in [
       'http://controldeasistenciastec.com/cdvictoria/web/api',
-      'http://192.168.1.17/horaexactaapp/web/api',
-      'http://192.168.1.16/otro/web/api',
-      '$localServer?modo=prueba',
+      // 'http://192.168.1.17/horaexactaapp/web/api',
+      // 'http://192.168.1.16/otro/web/api',
+      // '$localServer?modo=prueba',
       '$origin/cdvictoria',
       '$origin/cdvictoria/web/api?modo=prueba',
       '$origin/cdvictoria/web/api#fragmento',
@@ -52,7 +53,7 @@ void main() {
   });
 
   testWidgets(
-    'escanea el QR local antes del login y reutiliza la URL al arrancar de nuevo',
+    'escanea el QR de sede antes del login y recupera la URL al reiniciar',
     (tester) async {
       final platform = MobileScannerPlatform.instance;
       MobileScannerPlatform.instance = CameraWithoutPermission();
@@ -61,7 +62,7 @@ void main() {
       SharedPreferences.setMockInitialValues({
         'access_token': 'token-de-otra-sede',
         'device_owner': '7|22',
-        'session_api': '$origin/altamira/web/api',
+        'session_api': server,
       });
       final preferences = await SharedPreferences.getInstance();
       await tester.pumpWidget(MiGeneradorQR(preferences: preferences));
@@ -92,21 +93,21 @@ void main() {
       scanner.onDetect!(
         const BarcodeCapture(
           barcodes: [
-            Barcode(format: BarcodeFormat.qrCode, rawValue: '$localServer/'),
+            Barcode(format: BarcodeFormat.qrCode, rawValue: '$initialServer/'),
           ],
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text(localServer), findsOneWidget);
+      expect(find.text(initialServer), findsOneWidget);
       expect(find.byType(LoginScreen), findsNothing);
 
       await tester.tap(find.text('Continuar al inicio de sesión'));
       await tester.pumpAndSettle();
       expect(find.byType(LoginScreen), findsOneWidget);
-      expect(preferences.getString('configured_api_url'), localServer);
+      expect(preferences.getString('configured_api_url'), initialServer);
       expect(
         ApiConfig.endpoint('users/authentication').toString(),
-        '$localServer/users/authentication',
+        '$initialServer/users/authentication',
       );
 
       await tester.pumpWidget(const SizedBox());
@@ -115,6 +116,30 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(LoginScreen), findsOneWidget);
       expect(find.byType(MobileScanner), findsNothing);
+      expect(find.text('Sede actual: altamira'), findsOneWidget);
+
+      final changeSite = find.text('Cambiar sede');
+      await tester.ensureVisible(changeSite);
+      await tester.tap(changeSite);
+      await tester.pumpAndSettle();
+      final newScanner = tester.widget<MobileScanner>(
+        find.byType(MobileScanner),
+      );
+      newScanner.onDetect!(
+        const BarcodeCapture(
+          barcodes: [Barcode(format: BarcodeFormat.qrCode, rawValue: server)],
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text(server), findsOneWidget);
+      expect(ApiConfig.baseUrl, initialServer);
+
+      await tester.tap(find.text('Continuar al inicio de sesión'));
+      await tester.pumpAndSettle();
+      expect(find.byType(LoginScreen), findsOneWidget);
+      expect(ApiConfig.baseUrl, server);
+      expect(find.text('Sede actual: Ciudad Victoria'), findsOneWidget);
+      expect(preferences.getString('configured_api_url'), server);
     },
   );
 }

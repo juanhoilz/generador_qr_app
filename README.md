@@ -8,7 +8,7 @@ Antes de habilitar ese servidor o mostrar el QR, debe obtener aprobación del pa
 El QR de configuración contiene la URL completa de la API como texto. Por ejemplo,
 `https://controldeasistenciastec.com/cdvictoria/web/api`. La app valida HTTPS, el dominio
 `controldeasistenciastec.com` y la ruta `/<sede>/web/api` antes de guardar la URL.
-Para pruebas locales, también acepta `http://192.168.1.16/horaexactaapp/web/api`.
+<!-- Para pruebas locales, también acepta `http://192.168.1.16/horaexactaapp/web/api`. -->
 Login, renovación, aprobación y envío de asistencias usan esa misma base.
 
 1. Conectar la tablet y los teléfonos a la misma red local, con acceso al servidor de la sede.

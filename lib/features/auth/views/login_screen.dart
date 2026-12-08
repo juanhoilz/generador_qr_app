@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'dart:convert';
 
 import '../../qr_generator/views/qr_screen.dart';
+import '../../setup/views/server_setup_screen.dart';
 import '../../../core/api_config.dart';
 import '../admin_authentication.dart';
 import '../styles/login_colors.dart';
@@ -25,6 +26,22 @@ class _LoginScreenState extends State<LoginScreen> {
   final _passwordController = TextEditingController();
   bool _isLoading = false;
   bool _passwordVisible = false;
+
+  Future<void> _cambiarSede() async {
+    final preferences = await SharedPreferences.getInstance();
+    if (!mounted || _isLoading || ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+    final changed = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(
+        builder: (context) => ServerSetupScreen(
+          preferences: preferences,
+          onConfigured: () => Navigator.of(context).pop(true),
+        ),
+      ),
+    );
+    if (mounted && changed == true) setState(() {});
+  }
 
   Future<void> _iniciarSesion() async {
     if (_isLoading) return;
@@ -414,6 +431,22 @@ class _LoginScreenState extends State<LoginScreen> {
                                         fontWeight: FontWeight.w600,
                                       ),
                                     ),
+                            ),
+                            Wrap(
+                              alignment: WrapAlignment.center,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              spacing: 8,
+                              children: [
+                                Text('Sede actual: ${ApiConfig.siteName}'),
+                                TextButton.icon(
+                                  style: TextButton.styleFrom(
+                                    foregroundColor: LoginColors.primary,
+                                  ),
+                                  onPressed: _isLoading ? null : _cambiarSede,
+                                  icon: const Icon(Icons.qr_code_scanner),
+                                  label: const Text('Cambiar sede'),
+                                ),
+                              ],
                             ),
                           ],
                         ),
