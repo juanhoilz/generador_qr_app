@@ -16,6 +16,8 @@ import '../../auth/views/support_login_dialog.dart';
 import '../../device/device_registration.dart';
 import '../services/local_server_service.dart';
 
+const _qrRotationSeconds = 10;
+
 class QrScreen extends StatefulWidget {
   const QrScreen({super.key});
   @override
@@ -27,8 +29,8 @@ class _QrScreenState extends State<QrScreen> with WidgetsBindingObserver {
   DeviceRegistration? _device;
   LocalServerService? _server;
   final _timeClient = http.Client();
+  final _secondsToRotation = ValueNotifier(_qrRotationSeconds);
   late AttendanceClock _clock;
-  bool _rotating = false;
   String? _timeError;
   Timer? _poll;
   Timer? _rotation;
@@ -146,12 +148,7 @@ class _QrScreenState extends State<QrScreen> with WidgetsBindingObserver {
           await server.detenerServidor();
           return;
         }
-        await _rotate();
-        if (!mounted || _leaving) return;
-        _rotation = Timer.periodic(
-          const Duration(seconds: 10),
-          (_) => _rotate(),
-        );
+        await _rotate(server);
       } else if (!allowed) {
         _rotation?.cancel();
         final server = _server;
@@ -166,16 +163,22 @@ class _QrScreenState extends State<QrScreen> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _rotate() async {
-    if (_rotating || !mounted || _leaving) return;
-    _rotating = true;
+  Future<void> _rotate(LocalServerService server) async {
+    DateTime? utc;
+    String? timeError;
     try {
-      final utc = await _clock.currentUtc();
-      if (!mounted || _leaving || !_allowed || _server == null) return;
+      utc = await _clock.currentUtc();
+      if (utc == null) {
+        timeError = 'Conecta la tablet a Internet para verificar la hora.';
+      }
+    } on AttendanceTimeUnavailable {
+      timeError = 'No se pudo verificar el reloj de la tablet.';
+    }
+
+    if (!mounted || _leaving || !identical(_server, server)) return;
+    if (_allowed) {
       setState(() {
-        _timeError = utc == null
-            ? 'Conecta la tablet a Internet para verificar la hora.'
-            : null;
+        _timeError = timeError;
         _qr = utc == null
             ? ''
             : jsonEncode({
@@ -184,16 +187,30 @@ class _QrScreenState extends State<QrScreen> with WidgetsBindingObserver {
                 'ts': utc.millisecondsSinceEpoch,
               });
       });
-    } on AttendanceTimeUnavailable {
-      if (mounted && !_leaving) {
-        setState(() {
-          _qr = '';
-          _timeError = 'No se pudo verificar el reloj de la tablet.';
-        });
-      }
-    } finally {
-      _rotating = false;
     }
+    _scheduleRotation(server);
+  }
+
+  void _scheduleRotation(LocalServerService server) {
+    if (_qr.isEmpty) {
+      _rotation = Timer(
+        const Duration(seconds: _qrRotationSeconds),
+        () => unawaited(_rotate(server)),
+      );
+      return;
+    }
+
+    _secondsToRotation.value = _qrRotationSeconds;
+    _rotation = Timer.periodic(const Duration(seconds: 1), (timer) {
+      final remaining = _qrRotationSeconds - timer.tick;
+      if (remaining > 0) {
+        _secondsToRotation.value = remaining;
+        return;
+      }
+      timer.cancel();
+      _secondsToRotation.value = 0;
+      unawaited(_rotate(server));
+    });
   }
 
   Future<String> _supportIp() async {
@@ -350,6 +367,7 @@ class _QrScreenState extends State<QrScreen> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     _poll?.cancel();
     _rotation?.cancel();
+    _secondsToRotation.dispose();
     unawaited(_server?.detenerServidor());
     _timeClient.close();
     _device?.close();
@@ -396,6 +414,7 @@ class _QrScreenState extends State<QrScreen> with WidgetsBindingObserver {
                 Expanded(
                   child: _ActiveChecadorView(
                     qr: _qr,
+                    secondsToRotation: _secondsToRotation,
                     offline: device.offline,
                     pendingCount: server.pendingCount,
                     syncing: _syncing,
@@ -886,6 +905,7 @@ class _DisabledDeviceNotice extends StatelessWidget {
 class _ActiveChecadorView extends StatelessWidget {
   const _ActiveChecadorView({
     required this.qr,
+    required this.secondsToRotation,
     required this.offline,
     required this.pendingCount,
     required this.syncing,
@@ -894,6 +914,7 @@ class _ActiveChecadorView extends StatelessWidget {
   });
 
   final String qr;
+  final ValueListenable<int> secondsToRotation;
   final bool offline;
   final ValueListenable<int> pendingCount;
   final bool syncing;
@@ -955,29 +976,38 @@ class _ActiveChecadorView extends StatelessWidget {
                     Center(
                       child: ConstrainedBox(
                         constraints: const BoxConstraints(maxWidth: 230),
-                        child: AspectRatio(
-                          aspectRatio: 1,
-                          child: DecoratedBox(
-                            decoration: BoxDecoration(
-                              color: LoginColors.field,
-                              borderRadius: BorderRadius.circular(16),
-                              boxShadow: [
-                                BoxShadow(
-                                  color: LoginColors.text.withValues(
-                                    alpha: 0.08,
-                                  ),
-                                  blurRadius: 16,
-                                  offset: const Offset(0, 6),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            AspectRatio(
+                              aspectRatio: 1,
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  color: LoginColors.field,
+                                  borderRadius: BorderRadius.circular(16),
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: LoginColors.text.withValues(
+                                        alpha: 0.08,
+                                      ),
+                                      blurRadius: 16,
+                                      offset: const Offset(0, 6),
+                                    ),
+                                  ],
                                 ),
-                              ],
+                                child: RepaintBoundary(
+                                  child: QrImageView(
+                                    data: qr,
+                                    padding: const EdgeInsets.all(16),
+                                    semanticsLabel:
+                                        'Código QR para registrar asistencia',
+                                  ),
+                                ),
+                              ),
                             ),
-                            child: QrImageView(
-                              data: qr,
-                              padding: const EdgeInsets.all(16),
-                              semanticsLabel:
-                                  'Código QR para registrar asistencia',
-                            ),
-                          ),
+                            const SizedBox(height: 12),
+                            _QrRotationCountdown(seconds: secondsToRotation),
+                          ],
                         ),
                       ),
                     ),
@@ -1042,6 +1072,66 @@ class _ActiveChecadorView extends StatelessWidget {
                 ),
               ],
             ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _QrRotationCountdown extends StatelessWidget {
+  const _QrRotationCountdown({required this.seconds});
+
+  final ValueListenable<int> seconds;
+
+  @override
+  Widget build(BuildContext context) {
+    const fontSize = 32.0;
+    final diameter = MediaQuery.textScalerOf(context).scale(fontSize) + 32;
+
+    return Center(
+      child: SizedBox.square(
+        dimension: diameter,
+        child: RepaintBoundary(
+          child: ValueListenableBuilder<int>(
+            valueListenable: seconds,
+            builder: (context, remaining, child) {
+              final unit = remaining == 1 ? 'segundo' : 'segundos';
+              return Semantics(
+                label: remaining == 0
+                    ? 'Renovando el código QR'
+                    : 'El código QR cambia en $remaining $unit',
+                excludeSemantics: true,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    CircularProgressIndicator(
+                      value: remaining / _qrRotationSeconds,
+                      color: LoginColors.primary,
+                      backgroundColor: LoginColors.turquoise,
+                      strokeWidth: 3,
+                      strokeCap: StrokeCap.round,
+                      trackGap: 0,
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.all(8),
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          '$remaining',
+                          style: const TextStyle(
+                            color: LoginColors.pressed,
+                            fontSize: fontSize,
+                            fontWeight: FontWeight.w700,
+                            fontFeatures: [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            },
           ),
         ),
       ),
