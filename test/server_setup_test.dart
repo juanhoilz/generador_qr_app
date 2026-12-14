@@ -98,7 +98,8 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text(initialServer), findsOneWidget);
+      expect(find.text('Nombre de la empresa: altamira'), findsOneWidget);
+      expect(find.text(initialServer), findsNothing);
       expect(find.byType(LoginScreen), findsNothing);
 
       await tester.tap(find.text('Continuar al inicio de sesión'));
@@ -131,7 +132,11 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text(server), findsOneWidget);
+      expect(
+        find.text('Nombre de la empresa: Ciudad Victoria'),
+        findsOneWidget,
+      );
+      expect(find.text(server), findsNothing);
       expect(ApiConfig.baseUrl, initialServer);
 
       await tester.tap(find.text('Continuar al inicio de sesión'));

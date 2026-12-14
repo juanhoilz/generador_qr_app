@@ -11,9 +11,11 @@ class ApiConfig {
   static String get baseUrl =>
       _baseUrl ?? (throw StateError('Escanea el QR de configuración.'));
 
-  static String get siteName {
-    // if (baseUrl == _localTestUrl) return 'Prueba local';
-    final site = Uri.parse(baseUrl).pathSegments.first;
+  static String get siteName => siteNameForUrl(baseUrl);
+
+  static String siteNameForUrl(String url) {
+    // if (url == _localTestUrl) return 'Prueba local';
+    final site = Uri.parse(url).pathSegments.first;
     return site == 'cdvictoria' ? 'Ciudad Victoria' : site;
   }
 

@@ -102,9 +102,19 @@ class _ServerSetupScreenState extends State<ServerSetupScreen> {
                         const SizedBox(height: 16),
                         _cameraPreview(),
                       ] else ...[
-                        const Text('Servidor de la sede'),
-                        const SizedBox(height: 8),
-                        SelectableText(serverUrl),
+                        Text.rich(
+                          TextSpan(
+                            text: 'Nombre de la empresa: ',
+                            children: [
+                              TextSpan(
+                                text: ApiConfig.siteNameForUrl(serverUrl),
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
                         const SizedBox(height: 16),
                         FilledButton(
                           style: FilledButton.styleFrom(
